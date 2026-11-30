@@ -35,6 +35,7 @@ struct phl_usb_buf {
 	u8 *buffer;
 	u32 buf_len;
 	u8 type;
+	u32 submit_time_ms;
 };
 
 

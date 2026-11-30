@@ -749,6 +749,7 @@ u8 rtw_init_lite_xmit_resource(struct dvobj_priv *dvobj)
 		xmiturb++;
 	}
 	xmit_urb_q->free_urb_buf_cnt = urb_nr;
+	rtw_usb_tx_recover_init(dvobj);
 
 exit:
 	return ret;
@@ -766,6 +767,8 @@ void rtw_free_lite_xmit_resource(struct dvobj_priv *dvobj)
 	struct trx_urb_buf_q *xmit_urb_q = &dvobj->xmit_urb_q;
 	u32 urb_nr = RTW_XMITURB_NR;
 	int i;
+
+	rtw_usb_tx_recover_deinit(dvobj);
 
 	if (litexmitbuf_q->alloc_data_buf)
 		rtw_vmfree(litexmitbuf_q->alloc_data_buf,

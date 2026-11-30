@@ -553,6 +553,10 @@ enum rtw_phl_status phl_tx_release_buf_usb(void *phl, u8  *tx_buf_ptr)
 	tx_buf_res =
 		(struct phl_usb_tx_buf_resource *)phl_info->hci->txbuf_pool;
 
+	release_tx_buf->submit_time_ms = 0;
+	if (tx_buf_res)
+		tx_buf_res->last_tx_recycle_ms = _os_get_cur_time_ms();
+
 	if (release_tx_buf->type == RTW_PHL_PKT_TYPE_H2C) {
 		phl_enqueue_idle_h2c_pkt(phl_info,
 			(struct rtw_h2c_pkt *)release_tx_buf->buffer);
@@ -806,7 +810,21 @@ static void _phl_tx_flow_ctrl_usb(struct phl_info_t *phl_info,
 	if (*tx_buf == NULL && target_ring != NULL) {
 		if (target_ring->ring_ptr->cat == RTW_PHL_RING_CAT_MGNT)
 			PHL_WARN("%s, mgnt tx_buf NULL free ring sts\n", __func__);
-		else
+		else if (reso) {
+			u32 now_ms = _os_get_cur_time_ms();
+			u32 submit_age_ms = reso->last_tx_submit_ms ?
+				now_ms - reso->last_tx_submit_ms : 0;
+			u32 recycle_age_ms = reso->last_tx_recycle_ms ?
+				now_ms - reso->last_tx_recycle_ms : 0;
+
+			reso->tx_buf_null_cnt++;
+			reso->last_tx_buf_null_ms = now_ms;
+			if ((reso->tx_buf_null_cnt % 100) == 1)
+				PHL_WARN("%s, idle tx_buf NULL cnt=%u idle=%d submit_age=%u recycle_age=%u\n",
+					 __func__, reso->tx_buf_null_cnt,
+					 reso->idle_txbuf_list.cnt,
+					 submit_age_ms, recycle_age_ms);
+		} else
 			PHL_DBG("%s, idle tx_buf NULL free ring sts\n", __func__);
 		phl_release_ring_sts(phl_info, target_ring);
 		target_ring = NULL;
@@ -1071,6 +1089,12 @@ static enum rtw_phl_status _phl_handle_xmit_ring_usb(struct phl_info_t *phl_info
 			dma_ch, 0);
 		pstatus = os_usb_tx(phl_to_drvpriv(phl_info),
 			(u8 *)tx_buf, bulk_id, tx_len, tx_buf_data);
+		if (pstatus == RTW_PHL_STATUS_SUCCESS) {
+			tx_buf->submit_time_ms = _os_get_cur_time_ms();
+			tx_buf_res = (struct phl_usb_tx_buf_resource *)phl_info->hci->txbuf_pool;
+			if (tx_buf_res)
+				tx_buf_res->last_tx_submit_ms = tx_buf->submit_time_ms;
+		}
 	}
 
 	if (pstatus != RTW_PHL_STATUS_SUCCESS) {
@@ -1898,7 +1922,28 @@ void phl_recycle_rx_pkt_usb(struct phl_info_t *phl_info,
 
 void phl_tx_watchdog_usb(struct phl_info_t *phl_info)
 {
+	struct phl_usb_tx_buf_resource *reso = NULL;
+	u32 now_ms;
+	u32 submit_age_ms;
+	u32 recycle_age_ms;
 
+	if (!phl_info || !phl_info->hci)
+		return;
+
+	reso = (struct phl_usb_tx_buf_resource *)phl_info->hci->txbuf_pool;
+	if (!reso)
+		return;
+
+	now_ms = _os_get_cur_time_ms();
+	submit_age_ms = reso->last_tx_submit_ms ? now_ms - reso->last_tx_submit_ms : 0;
+	recycle_age_ms = reso->last_tx_recycle_ms ? now_ms - reso->last_tx_recycle_ms : 0;
+
+	if (reso->idle_txbuf_list.cnt == 0 && reso->last_tx_submit_ms &&
+	    submit_age_ms >= 300 && recycle_age_ms >= 300)
+		PHL_WARN("%s: tx stall suspected idle=%d mgmt=%d null_cnt=%u submit_age=%u recycle_age=%u\n",
+			 __func__, reso->idle_txbuf_list.cnt,
+			 reso->mgmt_txbuf_list.cnt, reso->tx_buf_null_cnt,
+			 submit_age_ms, recycle_age_ms);
 }
 
 static struct phl_hci_trx_ops ops= {

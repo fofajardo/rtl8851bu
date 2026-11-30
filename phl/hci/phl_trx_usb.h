@@ -42,6 +42,10 @@ struct phl_usb_tx_buf_resource  {
 	struct phl_queue idle_txbuf_list;
 	struct phl_queue mgmt_txbuf_list;
 	struct phl_queue h2c_txbuf_list;
+	u32 tx_buf_null_cnt;
+	u32 last_tx_submit_ms;
+	u32 last_tx_recycle_ms;
+	u32 last_tx_buf_null_ms;
 };
 
 #ifdef CONFIG_PHL_USB_RX_AGGREGATION

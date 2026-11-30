@@ -194,6 +194,170 @@ static unsigned int bulkid2pipe(struct dvobj_priv *pdvobj, u32 addr, u8 bulk_out
 	return pipe;
 }
 
+#define RTW_USB_TX_STALL_TIMEOUT_MS 300
+#define RTW_USB_TX_WATCHDOG_PERIOD_MS 100
+#define RTW_USB_TX_RECOVER_MIN_INTERVAL_MS 1000
+
+static u32 rtw_usb_tx_urb_age_ms(struct data_urb *xmiturb, systime now)
+{
+	if (!xmiturb || !xmiturb->in_flight)
+		return 0;
+
+	return rtw_systime_to_ms(now - xmiturb->submit_time);
+}
+
+static void rtw_usb_tx_schedule_recover(struct dvobj_priv *dvobj, int status,
+					unsigned int pipe)
+{
+	if (!dvobj || !dvobj->usb_tx_recover_init)
+		return;
+
+	if (RTW_CANNOT_TX(dvobj))
+		return;
+
+	if (dvobj->usb_tx_recover_pending)
+		return;
+
+	dvobj->usb_tx_recover_status = status;
+	dvobj->usb_tx_recover_pipe = pipe;
+	dvobj->usb_tx_recover_pending = 1;
+	_set_workitem(&dvobj->usb_tx_recover_work);
+}
+
+static void rtw_usb_tx_recover_work_hdl(_workitem *work)
+{
+	struct dvobj_priv *dvobj = container_of(work, struct dvobj_priv,
+						usb_tx_recover_work);
+	struct usb_device *pusbd;
+	struct data_urb *xmiturb;
+	systime now;
+	unsigned int pipe;
+	unsigned int epaddr;
+	int status;
+	int i;
+	int stale_cnt = 0;
+	int ret;
+
+	if (!dvobj || !dvobj->usb_tx_recover_init)
+		return;
+
+	status = dvobj->usb_tx_recover_status;
+	pipe = dvobj->usb_tx_recover_pipe;
+	dvobj->usb_tx_recover_pending = 0;
+
+	if (RTW_CANNOT_TX(dvobj))
+		return;
+
+	now = rtw_get_current_time();
+	if (dvobj->usb_tx_last_recover_time &&
+	    rtw_time_before(now, dvobj->usb_tx_last_recover_time +
+				 rtw_ms_to_systime(RTW_USB_TX_RECOVER_MIN_INTERVAL_MS)))
+		return;
+
+	dvobj->usb_tx_last_recover_time = now;
+	dvobj->usb_tx_recover_cnt++;
+	pusbd = dvobj_to_usb(dvobj)->pusbdev;
+	xmiturb = (struct data_urb *)dvobj->xmit_urb_q.urb_buf;
+
+	if (xmiturb) {
+		for (i = 0; i < RTW_XMITURB_NR; i++) {
+			if (xmiturb->in_flight && xmiturb->urb &&
+			    rtw_usb_tx_urb_age_ms(xmiturb, now) >= RTW_USB_TX_STALL_TIMEOUT_MS) {
+				if (!pipe)
+					pipe = xmiturb->pipe;
+
+				RTW_INFO("%s: stale tx urb age=%u ms pipe=%u status=%d\n",
+					 __func__, rtw_usb_tx_urb_age_ms(xmiturb, now),
+					 xmiturb->pipe, status);
+				ret = usb_unlink_urb(xmiturb->urb);
+				if (ret)
+					RTW_INFO("%s: usb_unlink_urb ret=%d\n", __func__, ret);
+				stale_cnt++;
+			}
+			xmiturb++;
+		}
+	}
+
+	if (pusbd && pipe && (status == -EPIPE || status == -EPROTO || stale_cnt)) {
+		ret = usb_clear_halt(pusbd, pipe);
+		RTW_INFO("%s: usb_clear_halt pipe=%u ret=%d stale=%d\n",
+			 __func__, pipe, ret, stale_cnt);
+		if (ret) {
+			epaddr = usb_pipeendpoint(pipe);
+			if (usb_pipein(pipe))
+				epaddr |= USB_DIR_IN;
+			usb_reset_endpoint(pusbd, epaddr);
+			RTW_INFO("%s: usb_reset_endpoint epaddr=%u\n",
+				 __func__, epaddr);
+		}
+	}
+
+	if (dvobj->phl)
+		rtw_phl_tx_req_notify(dvobj->phl);
+}
+
+static void rtw_usb_tx_watchdog_timer_hdl(void *ctx)
+{
+	struct dvobj_priv *dvobj = (struct dvobj_priv *)ctx;
+	struct data_urb *xmiturb;
+	systime now;
+	int i;
+
+	if (!dvobj || !dvobj->usb_tx_recover_init)
+		return;
+
+	if (!RTW_CANNOT_TX(dvobj)) {
+		now = rtw_get_current_time();
+		xmiturb = (struct data_urb *)dvobj->xmit_urb_q.urb_buf;
+		if (xmiturb) {
+			for (i = 0; i < RTW_XMITURB_NR; i++) {
+				if (xmiturb->in_flight && xmiturb->urb &&
+				    rtw_usb_tx_urb_age_ms(xmiturb, now) >= RTW_USB_TX_STALL_TIMEOUT_MS) {
+					dvobj->usb_tx_stall_cnt++;
+					RTW_INFO("%s: tx stall cnt=%u age=%u ms pipe=%u\n",
+						 __func__, dvobj->usb_tx_stall_cnt,
+						 rtw_usb_tx_urb_age_ms(xmiturb, now),
+						 xmiturb->pipe);
+					rtw_usb_tx_schedule_recover(dvobj, -ETIMEDOUT,
+								    xmiturb->pipe);
+					break;
+				}
+				xmiturb++;
+			}
+		}
+	}
+
+	_set_timer(&dvobj->usb_tx_watchdog_timer, RTW_USB_TX_WATCHDOG_PERIOD_MS);
+}
+
+void rtw_usb_tx_recover_init(struct dvobj_priv *dvobj)
+{
+	if (!dvobj || dvobj->usb_tx_recover_init)
+		return;
+
+	dvobj->usb_tx_recover_pending = 0;
+	dvobj->usb_tx_recover_status = 0;
+	dvobj->usb_tx_recover_pipe = 0;
+	dvobj->usb_tx_recover_cnt = 0;
+	dvobj->usb_tx_stall_cnt = 0;
+	dvobj->usb_tx_last_recover_time = 0;
+	_init_workitem(&dvobj->usb_tx_recover_work, rtw_usb_tx_recover_work_hdl, dvobj);
+	rtw_init_timer(&dvobj->usb_tx_watchdog_timer, rtw_usb_tx_watchdog_timer_hdl, dvobj);
+	dvobj->usb_tx_recover_init = 1;
+	_set_timer(&dvobj->usb_tx_watchdog_timer, RTW_USB_TX_WATCHDOG_PERIOD_MS);
+}
+
+void rtw_usb_tx_recover_deinit(struct dvobj_priv *dvobj)
+{
+	if (!dvobj || !dvobj->usb_tx_recover_init)
+		return;
+
+	dvobj->usb_tx_recover_init = 0;
+	_cancel_timer_ex(&dvobj->usb_tx_watchdog_timer);
+	_cancel_workitem_sync(&dvobj->usb_tx_recover_work);
+	dvobj->usb_tx_recover_pending = 0;
+}
+
 int rtw_os_urb_resource_alloc(struct data_urb *dataurb)
 {
 	dataurb->urb= usb_alloc_urb(0, GFP_KERNEL);
@@ -307,10 +471,7 @@ static void rtw_usb_write_port_complete(struct urb *purb, struct pt_regs *regs)
 		RTW_INFO("###=> urb_write_port_complete status(%d)\n",
 			purb->status);
 		if ((purb->status == -EPIPE) || (purb->status == -EPROTO)) {
-			/* usb_clear_halt(pusbdev, purb->pipe);	 */
-			/* msleep(10); */
-			/*sreset_set_wifi_error_status(padapter,*/
-				/*USB_WRITE_PORT_FAIL);*/
+			rtw_usb_tx_schedule_recover(pdvobj, purb->status, purb->pipe);
 		} else if (purb->status == -EINPROGRESS) {
 			goto check_completion;
 
@@ -337,6 +498,8 @@ static void rtw_usb_write_port_complete(struct urb *purb, struct pt_regs *regs)
 
 check_completion:
 
+	if (xmiturb)
+		xmiturb->in_flight = 0;
 
 	rtw_sctx_done_err(&litexmitbuf->sctx,
 	purb->status ? RTW_SCTX_DONE_WRITE_PORT_ERR : RTW_SCTX_DONE_SUCCESS);
@@ -392,6 +555,10 @@ u32 rtw_usb_write_port(void *d, u8 *phl_tx_buf_ptr,
 	litexmitbuf->phl_buf_ptr = phl_tx_buf_ptr;
 
 	pipe = bulkid2pipe(pdvobj, bulk_id, _TRUE);
+	xmiturb->bulk_id = bulk_id;
+	xmiturb->pipe = pipe;
+	xmiturb->submit_time = rtw_get_current_time();
+	xmiturb->in_flight = 1;
 
 	usb_fill_bulk_urb(xmiturb->urb, pusbd, pipe,
 			  litexmitbuf->pbuf,
@@ -403,6 +570,7 @@ u32 rtw_usb_write_port(void *d, u8 *phl_tx_buf_ptr,
 	if (!status) {
 
 	} else {
+		xmiturb->in_flight = 0;
 		rtw_sctx_done_err(&litexmitbuf->sctx,
 			RTW_SCTX_DONE_WRITE_PORT_ERR);
 		RTW_INFO("%s, status=%d\n", __func__, status);
@@ -410,6 +578,10 @@ u32 rtw_usb_write_port(void *d, u8 *phl_tx_buf_ptr,
 		switch (status) {
 		case -ENODEV:
 			dev_set_drv_stopped(pdvobj);
+			break;
+		case -EPIPE:
+		case -EPROTO:
+			rtw_usb_tx_schedule_recover(pdvobj, status, pipe);
 			break;
 		default:
 			break;
