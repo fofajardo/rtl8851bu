@@ -1288,6 +1288,7 @@ struct dvobj_priv {
 	#ifdef CONFIG_USB_HCI
 	u8	Queue2Pipe[HW_QUEUE_ENTRY];/* for out pipe mapping */
 	struct trx_urb_buf_q xmit_urb_q;
+	_lock usb_tx_recover_lock;
 	_workitem usb_tx_recover_work;
 	_timer usb_tx_watchdog_timer;
 	u8 usb_tx_recover_init;

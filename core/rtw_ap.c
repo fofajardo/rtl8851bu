@@ -601,6 +601,7 @@ void expire_timeout_post_chk(_adapter *padapter, u32 ap_chk_sta_bmp)
 
 		RTW_INFO(FUNC_ADPT_FMT" asoc expire "MAC_FMT", state=0x%x\n"
 			, FUNC_ADPT_ARG(padapter), MAC_ARG(psta->phl_sta->mac_addr), psta->state);
+		printk_ratelimited(KERN_WARNING "rtl8851bu: ap sta expire state=0x%x\n", psta->state);
 		/* ToDo CONFIG_RTW_MLD: call only once for each MLD */
 		updated |= ap_free_sta(padapter, psta, _FALSE, WLAN_REASON_DEAUTH_LEAVING, _FALSE, _FALSE);
 		#ifdef CONFIG_RTW_MESH

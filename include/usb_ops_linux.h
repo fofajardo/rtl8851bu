@@ -50,6 +50,7 @@
 int rtw_os_urb_resource_alloc(struct data_urb *dataurb);
 void rtw_os_urb_resource_free(struct data_urb *dataurb);
 void rtw_usb_tx_recover_init(struct dvobj_priv *dvobj);
+void rtw_usb_tx_recover_stop(struct dvobj_priv *dvobj);
 void rtw_usb_tx_recover_deinit(struct dvobj_priv *dvobj);
 
 int usbctrl_vendorreq(struct dvobj_priv *pdvobjpriv, u8 request, u16 value, u16 index,

@@ -819,11 +819,18 @@ static void _phl_tx_flow_ctrl_usb(struct phl_info_t *phl_info,
 
 			reso->tx_buf_null_cnt++;
 			reso->last_tx_buf_null_ms = now_ms;
-			if ((reso->tx_buf_null_cnt % 100) == 1)
+			if ((reso->tx_buf_null_cnt % 100) == 1) {
 				PHL_WARN("%s, idle tx_buf NULL cnt=%u idle=%d submit_age=%u recycle_age=%u\n",
 					 __func__, reso->tx_buf_null_cnt,
 					 reso->idle_txbuf_list.cnt,
 					 submit_age_ms, recycle_age_ms);
+#ifdef PLATFORM_LINUX
+				if (submit_age_ms >= 1000)
+					printk_ratelimited(KERN_WARNING "rtl8851bu: phl idle tx_buf NULL cnt=%u submit_age=%u recycle_age=%u\n",
+							   reso->tx_buf_null_cnt,
+							   submit_age_ms, recycle_age_ms);
+#endif
+			}
 		} else
 			PHL_DBG("%s, idle tx_buf NULL free ring sts\n", __func__);
 		phl_release_ring_sts(phl_info, target_ring);
@@ -1939,11 +1946,18 @@ void phl_tx_watchdog_usb(struct phl_info_t *phl_info)
 	recycle_age_ms = reso->last_tx_recycle_ms ? now_ms - reso->last_tx_recycle_ms : 0;
 
 	if (reso->idle_txbuf_list.cnt == 0 && reso->last_tx_submit_ms &&
-	    submit_age_ms >= 300 && recycle_age_ms >= 300)
+	    submit_age_ms >= 1000 && recycle_age_ms >= 1000) {
 		PHL_WARN("%s: tx stall suspected idle=%d mgmt=%d null_cnt=%u submit_age=%u recycle_age=%u\n",
 			 __func__, reso->idle_txbuf_list.cnt,
 			 reso->mgmt_txbuf_list.cnt, reso->tx_buf_null_cnt,
 			 submit_age_ms, recycle_age_ms);
+#ifdef PLATFORM_LINUX
+		printk_ratelimited(KERN_WARNING "rtl8851bu: phl tx stall idle=%d mgmt=%d null_cnt=%u submit_age=%u recycle_age=%u\n",
+				   reso->idle_txbuf_list.cnt,
+				   reso->mgmt_txbuf_list.cnt, reso->tx_buf_null_cnt,
+				   submit_age_ms, recycle_age_ms);
+#endif
+	}
 }
 
 static struct phl_hci_trx_ops ops= {
