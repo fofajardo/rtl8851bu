@@ -366,6 +366,24 @@ static void _phl_rx_deferred_in_token(void *phl)
 	}
 }
 
+enum rtw_phl_status rtw_phl_usb_rx_kick(void *phl)
+{
+	struct phl_info_t *phl_info = (struct phl_info_t *)phl;
+	struct rtw_rx_buf_ring *rx_buf_ring;
+	enum rtw_phl_status pstatus;
+
+	if (!phl_info || !phl_info->hci || !phl_info->hci->rxbuf_pool)
+		return RTW_PHL_STATUS_FAILURE;
+
+	rx_buf_ring = (struct rtw_rx_buf_ring *)phl_info->hci->rxbuf_pool;
+	pstatus = _phl_rx_start_usb(phl_info);
+	if (pstatus == RTW_PHL_STATUS_RESOURCE) {
+		_phl_indic_new_rxpkt(phl_info);
+		_os_set_timer(phl_to_drvpriv(phl_info), &rx_buf_ring->deferred_timer, 10);
+	}
+	return pstatus;
+}
+
 /* [SD7_Ref] : HalUsbAllocInResource */
 /* [SD4_Ref] : _rtw_init_recv_priv	*/
 /* [phl_ref] :  _phl_alloc_rxbuf_pool_pcie */

@@ -1290,14 +1290,21 @@ struct dvobj_priv {
 	struct trx_urb_buf_q xmit_urb_q;
 	_lock usb_tx_recover_lock;
 	_workitem usb_tx_recover_work;
+	_workitem usb_rx_recover_work;
 	_timer usb_tx_watchdog_timer;
 	u8 usb_tx_recover_init;
 	u8 usb_tx_recover_pending;
 	int usb_tx_recover_status;
 	unsigned int usb_tx_recover_pipe;
+	unsigned int usb_tx_recovering_pipe;
 	u32 usb_tx_recover_cnt;
 	u32 usb_tx_stall_cnt;
 	systime usb_tx_last_recover_time;
+	systime usb_ep_last_recover_time[16];
+	u8 usb_rx_recover_pending;
+	unsigned int usb_rx_recover_pipe;
+	u32 usb_rx_recover_cnt;
+	systime usb_rx_last_recover_time;
 	struct trx_urb_buf_q recv_urb_q;
 	#ifdef CONFIG_USB_INTERRUPT_IN_PIPE
 	struct trx_data_buf_q  intin_buf_q;

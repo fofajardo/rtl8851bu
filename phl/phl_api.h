@@ -154,6 +154,9 @@ u16 rtw_phl_query_new_rx_num(void *phl);
 struct rtw_recv_pkt *rtw_phl_query_rx_pkt(void *phl);
 
 void rtw_phl_rx_deferred_In_token(void *phl);
+#ifdef CONFIG_USB_HCI
+enum rtw_phl_status rtw_phl_usb_rx_kick(void *phl);
+#endif
 void rtw_phl_post_in_complete(void *phl, void *rxobj, u32 inbuf_len, u8 status_code);
 enum rtw_phl_status rtw_phl_return_rxbuf(void *phl, u8* rxpkt);
 

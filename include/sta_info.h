@@ -298,6 +298,15 @@ struct sta_info {
 #endif
 	_queue sleep_q;
 	unsigned int sleepq_len;
+#ifdef CONFIG_AP_MODE
+	u32 ps_enter_cnt;
+	u32 ps_wakeup_cnt;
+	u32 ps_max_sleepq_len;
+	u32 ps_max_dur_ms;
+	systime ps_enter_time;
+	systime ps_last_log_time;
+	u32 ps_last_logged_enter_cnt;
+#endif
 
 	uint state;
 	uint qos_option;

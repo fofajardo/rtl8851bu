@@ -8371,6 +8371,8 @@ sint xmitframe_enqueue_for_sleeping_sta(_adapter *padapter, struct xmit_frame *p
 			rtw_list_insert_tail(&pxmitframe->list, get_list_head(&psta->sleep_q));
 
 			psta->sleepq_len++;
+			if (psta->sleepq_len > psta->ps_max_sleepq_len)
+				psta->ps_max_sleepq_len = psta->sleepq_len;
 
 			if (!(rtw_tim_map_is_set(padapter, pstapriv->tim_bitmap, 0)))
 				update_tim = _TRUE;
@@ -8415,6 +8417,8 @@ sint xmitframe_enqueue_for_sleeping_sta(_adapter *padapter, struct xmit_frame *p
 			rtw_list_insert_tail(&pxmitframe->list, get_list_head(&psta->sleep_q));
 
 			psta->sleepq_len++;
+			if (psta->sleepq_len > psta->ps_max_sleepq_len)
+				psta->ps_max_sleepq_len = psta->sleepq_len;
 
 			switch (pattrib->priority) {
 			case 1:
@@ -8529,6 +8533,8 @@ void stop_sta_xmit(_adapter *padapter, struct sta_info *psta)
 	_rtw_spinlock_bh(&pxmitpriv->lock);
 
 	psta->state |= WIFI_SLEEP_STATE;
+	psta->ps_enter_cnt++;
+	psta->ps_enter_time = rtw_get_current_time();
 
 #ifdef CONFIG_TDLS
 	if (!(psta->tdls_sta_state & TDLS_LINKED_STATE))
@@ -8570,6 +8576,15 @@ void stop_sta_xmit(_adapter *padapter, struct sta_info *psta)
 void wakeup_sta_to_xmit(_adapter *padapter, struct sta_info *psta)
 {
 	u8 update_mask = 0, wmmps_ac = 0;
+	u8 do_ps_log = 0;
+	u32 drained = 0;
+	u32 dur_ms = 0;
+	u32 ps_enter_cnt = 0;
+	u32 ps_wakeup_cnt = 0;
+	u32 ps_max_dur_ms = 0;
+	u32 ps_max_q = 0;
+	u8 ps_uapsd = 0;
+	systime now;
 	struct sta_info *psta_bmc;
 	_list	*xmitframe_plist, *xmitframe_phead;
 	struct xmit_frame *pxmitframe = NULL;
@@ -8613,6 +8628,7 @@ void wakeup_sta_to_xmit(_adapter *padapter, struct sta_info *psta)
 		}
 
 		psta->sleepq_len--;
+		drained++;
 		if (psta->sleepq_len > 0)
 			pxmitframe->attrib.mdata = 1;
 		else
@@ -8646,6 +8662,27 @@ void wakeup_sta_to_xmit(_adapter *padapter, struct sta_info *psta)
 	}
 
 	if (psta->sleepq_len == 0) {
+		now = rtw_get_current_time();
+		psta->ps_wakeup_cnt++;
+		if (psta->ps_enter_time) {
+			dur_ms = rtw_systime_to_ms(now - psta->ps_enter_time);
+			psta->ps_enter_time = 0;
+			if (dur_ms > psta->ps_max_dur_ms)
+				psta->ps_max_dur_ms = dur_ms;
+		}
+		if (dur_ms >= 150 || drained >= 4 ||
+		    (psta->ps_enter_cnt != psta->ps_last_logged_enter_cnt &&
+		     (!psta->ps_last_log_time ||
+		      rtw_get_passing_time_ms(psta->ps_last_log_time) >= 60000))) {
+			do_ps_log = 1;
+			psta->ps_last_log_time = now;
+			psta->ps_last_logged_enter_cnt = psta->ps_enter_cnt;
+			ps_enter_cnt = psta->ps_enter_cnt;
+			ps_wakeup_cnt = psta->ps_wakeup_cnt;
+			ps_max_dur_ms = psta->ps_max_dur_ms;
+			ps_max_q = psta->ps_max_sleepq_len;
+			ps_uapsd = psta->qos_info;
+		}
 #ifdef CONFIG_TDLS
 		if (psta->tdls_sta_state & TDLS_LINKED_STATE) {
 			if (psta->state & WIFI_SLEEP_STATE)
@@ -8733,6 +8770,12 @@ _exit:
 
 	/* _rtw_spinunlock_bh(&psta_bmc->sleep_q.lock);	 */
 	_rtw_spinunlock_bh(&pxmitpriv->lock);
+
+	if (do_ps_log) {
+		printk_ratelimited(KERN_WARNING "rtl8851bu: ap sta ps enter=%u wake=%u dur=%ums max_dur=%ums q=%u max_q=%u uapsd=0x%x\n",
+				   ps_enter_cnt, ps_wakeup_cnt, dur_ms,
+				   ps_max_dur_ms, drained, ps_max_q, ps_uapsd);
+	}
 
 	if (update_mask) {
 		/* update_BCNTIM(padapter); */
