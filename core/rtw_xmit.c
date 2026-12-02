@@ -6037,6 +6037,14 @@ fail:
 }
 #endif
 
+#if defined(CONFIG_AP_MODE) || defined(CONFIG_TDLS)
+static sint _xmitframe_enqueue_for_sleeping_sta(_adapter *padapter,
+	struct xmit_frame *pxmitframe, u8 *tim_flags,
+	struct _ADAPTER_LINK **out_link);
+static void rtw_ap_flush_tim_update(_adapter *padapter,
+	struct _ADAPTER_LINK *padapter_link, u8 tim_flags);
+#endif
+
 /*
  * The main transmit(tx) entry post handle
  *
@@ -6076,13 +6084,20 @@ s32 rtw_xmit_posthandle(_adapter *padapter, struct xmit_frame *pxmitframe,
 	/*do_queue_select(padapter, &pxmitframe->attrib);*/
 
 #ifdef CONFIG_AP_MODE
-	_rtw_spinlock_bh(&pxmitpriv->lock);
-	if (xmitframe_enqueue_for_sleeping_sta(padapter, pxmitframe) == _TRUE) {
+	{
+		u8 tim_flags = 0;
+		struct _ADAPTER_LINK *tim_link = NULL;
+
+		_rtw_spinlock_bh(&pxmitpriv->lock);
+		if (_xmitframe_enqueue_for_sleeping_sta(padapter, pxmitframe,
+							&tim_flags, &tim_link) == _TRUE) {
+			_rtw_spinunlock_bh(&pxmitpriv->lock);
+			rtw_ap_flush_tim_update(padapter, tim_link, tim_flags);
+			DBG_COUNTER(padapter->tx_logs.core_tx_ap_enqueue);
+			return 1;
+		}
 		_rtw_spinunlock_bh(&pxmitpriv->lock);
-		DBG_COUNTER(padapter->tx_logs.core_tx_ap_enqueue);
-		return 1;
 	}
-	_rtw_spinunlock_bh(&pxmitpriv->lock);
 #endif
 
 	/* pre_xmitframe */
@@ -7997,13 +8012,20 @@ s32 core_tx_per_packet(_adapter *padapter, struct xmit_frame *pxframe,
 		goto abort_tx_per_packet;
 
 #ifdef CONFIG_AP_MODE
-	_rtw_spinlock_bh(&pxmitpriv->lock);
-	if (xmitframe_enqueue_for_sleeping_sta(padapter, pxframe) == _TRUE) {
+	{
+		u8 tim_flags = 0;
+		struct _ADAPTER_LINK *tim_link = NULL;
+
+		_rtw_spinlock_bh(&pxmitpriv->lock);
+		if (_xmitframe_enqueue_for_sleeping_sta(padapter, pxframe,
+							&tim_flags, &tim_link) == _TRUE) {
+			_rtw_spinunlock_bh(&pxmitpriv->lock);
+			rtw_ap_flush_tim_update(padapter, tim_link, tim_flags);
+			DBG_COUNTER(padapter->tx_logs.core_tx_ap_enqueue);
+			return SUCCESS;
+		}
 		_rtw_spinunlock_bh(&pxmitpriv->lock);
-		DBG_COUNTER(padapter->tx_logs.core_tx_ap_enqueue);
-		return SUCCESS;
 	}
-	_rtw_spinunlock_bh(&pxmitpriv->lock);
 #endif
 
 #if !defined(CONFIG_CORE_TXSC) || defined(CONFIG_RTW_DATA_BMC_TO_UC)
@@ -8295,7 +8317,28 @@ inline bool xmitframe_hiq_filter(struct xmit_frame *xmitframe)
 
 #if defined(CONFIG_AP_MODE) || defined(CONFIG_TDLS)
 
-sint xmitframe_enqueue_for_sleeping_sta(_adapter *padapter, struct xmit_frame *pxmitframe)
+static void rtw_ap_flush_tim_update(_adapter *padapter,
+	struct _ADAPTER_LINK *padapter_link, u8 tim_flags)
+{
+	if (!tim_flags)
+		return;
+
+	if (padapter_link) {
+		if (tim_flags & BIT(1))
+			_update_beacon(padapter, padapter_link, _TIM_IE_, NULL, _TRUE, 0, "buffer BC");
+		else if (tim_flags & BIT(2))
+			_update_beacon(padapter, padapter_link, _TIM_IE_, NULL, _TRUE, 0, "buffer MC");
+		else if (tim_flags & BIT(0))
+			_update_beacon(padapter, padapter_link, _TIM_IE_, NULL, _TRUE, 0, "buffer UC");
+	}
+
+	if ((tim_flags & BIT(3)) && !(tim_flags & (BIT(1) | BIT(2))))
+		chk_bmc_sleepq_cmd(padapter);
+}
+
+static sint _xmitframe_enqueue_for_sleeping_sta(_adapter *padapter,
+	struct xmit_frame *pxmitframe, u8 *tim_flags,
+	struct _ADAPTER_LINK **out_link)
 {
 	sint ret = _FALSE;
 	struct sta_info *psta = NULL;
@@ -8383,12 +8426,17 @@ sint xmitframe_enqueue_for_sleeping_sta(_adapter *padapter, struct xmit_frame *p
 			/* RTW_INFO("enqueue, sq_len=%d\n", psta->sleepq_len); */
 			/* RTW_INFO_DUMP("enqueue, tim=", pstapriv->tim_bitmap, pstapriv->aid_bmp_len); */
 			if (update_tim == _TRUE) {
-				if (is_broadcast_mac_addr(pattrib->ra))
-					_update_beacon(padapter, padapter_link, _TIM_IE_, NULL, _TRUE, 0, "buffer BC");
-				else
-					_update_beacon(padapter, padapter_link, _TIM_IE_, NULL, _TRUE, 0, "buffer MC");
-			} else
-				chk_bmc_sleepq_cmd(padapter);
+				if (tim_flags) {
+					if (is_broadcast_mac_addr(pattrib->ra))
+						*tim_flags |= BIT(1);
+					else
+						*tim_flags |= BIT(2);
+				}
+				if (out_link)
+					*out_link = padapter_link;
+			} else if (tim_flags) {
+				*tim_flags |= BIT(3);
+			}
 
 			/*_rtw_spinunlock_bh(&psta->sleep_q.lock);*/
 
@@ -8453,9 +8501,10 @@ sint xmitframe_enqueue_for_sleeping_sta(_adapter *padapter, struct xmit_frame *p
 				/* RTW_INFO_DUMP("enqueue, tim=", pstapriv->tim_bitmap, pstapriv->aid_bmp_len); */
 
 				if (update_tim == _TRUE) {
-					/* RTW_INFO("sleepq_len==1, update BCNTIM\n"); */
-					/* upate BCN for TIM IE */
-					_update_beacon(padapter, padapter_link, _TIM_IE_, NULL, _TRUE, 0, "buffer UC");
+					if (tim_flags)
+						*tim_flags |= BIT(0);
+					if (out_link)
+						*out_link = padapter_link;
 				}
 			}
 
@@ -8479,7 +8528,23 @@ sint xmitframe_enqueue_for_sleeping_sta(_adapter *padapter, struct xmit_frame *p
 
 }
 
-static void dequeue_xmitframes_to_sleeping_queue(_adapter *padapter, struct sta_info *psta, _queue *pframequeue)
+sint xmitframe_enqueue_for_sleeping_sta(_adapter *padapter, struct xmit_frame *pxmitframe)
+{
+	u8 tim_flags = 0;
+	struct _ADAPTER_LINK *tim_link = NULL;
+	sint ret;
+
+	ret = _xmitframe_enqueue_for_sleeping_sta(padapter, pxmitframe,
+						  &tim_flags, &tim_link);
+	if (ret == _TRUE)
+		rtw_ap_flush_tim_update(padapter, tim_link, tim_flags);
+
+	return ret;
+}
+
+static void dequeue_xmitframes_to_sleeping_queue(_adapter *padapter,
+	struct sta_info *psta, _queue *pframequeue,
+	u8 *tim_flags, struct _ADAPTER_LINK **out_link)
 {
 	sint ret;
 	_list	*plist, *phead;
@@ -8501,7 +8566,8 @@ static void dequeue_xmitframes_to_sleeping_queue(_adapter *padapter, struct sta_
 
 		pattrib->triggered = 0;
 
-		ret = xmitframe_enqueue_for_sleeping_sta(padapter, pxmitframe);
+		ret = _xmitframe_enqueue_for_sleeping_sta(padapter, pxmitframe,
+							  tim_flags, out_link);
 
 		if (_TRUE == ret) {
 			ptxservq = rtw_get_sta_pending(padapter, psta, pattrib->priority, (u8 *)(&ac_index));
@@ -8522,6 +8588,8 @@ void stop_sta_xmit(_adapter *padapter, struct sta_info *psta)
 	struct sta_xmit_priv *pstaxmitpriv;
 	struct sta_priv *pstapriv = &padapter->stapriv;
 	struct xmit_priv *pxmitpriv = &padapter->xmitpriv;
+	u8 tim_flags = 0;
+	struct _ADAPTER_LINK *tim_link = NULL;
 
 	pstaxmitpriv = &psta->sta_xmitpriv;
 
@@ -8541,13 +8609,13 @@ void stop_sta_xmit(_adapter *padapter, struct sta_info *psta)
 #endif /* CONFIG_TDLS */
 		rtw_tim_map_set(padapter, pstapriv->sta_dz_bitmap, psta->phl_sta->aid);
 
-	dequeue_xmitframes_to_sleeping_queue(padapter, psta, &pstaxmitpriv->vo_q.sta_pending);
+	dequeue_xmitframes_to_sleeping_queue(padapter, psta, &pstaxmitpriv->vo_q.sta_pending, &tim_flags, &tim_link);
 	rtw_list_delete(&(pstaxmitpriv->vo_q.tx_pending));
-	dequeue_xmitframes_to_sleeping_queue(padapter, psta, &pstaxmitpriv->vi_q.sta_pending);
+	dequeue_xmitframes_to_sleeping_queue(padapter, psta, &pstaxmitpriv->vi_q.sta_pending, &tim_flags, &tim_link);
 	rtw_list_delete(&(pstaxmitpriv->vi_q.tx_pending));
-	dequeue_xmitframes_to_sleeping_queue(padapter, psta, &pstaxmitpriv->be_q.sta_pending);
+	dequeue_xmitframes_to_sleeping_queue(padapter, psta, &pstaxmitpriv->be_q.sta_pending, &tim_flags, &tim_link);
 	rtw_list_delete(&(pstaxmitpriv->be_q.tx_pending));
-	dequeue_xmitframes_to_sleeping_queue(padapter, psta, &pstaxmitpriv->bk_q.sta_pending);
+	dequeue_xmitframes_to_sleeping_queue(padapter, psta, &pstaxmitpriv->bk_q.sta_pending, &tim_flags, &tim_link);
 	rtw_list_delete(&(pstaxmitpriv->bk_q.tx_pending));
 
 	if (psta_bmc != NULL
@@ -8558,19 +8626,19 @@ void stop_sta_xmit(_adapter *padapter, struct sta_info *psta)
 		/* for BC/MC Frames */
 #ifndef BMC_ON_HIQ
 		pstaxmitpriv = &psta_bmc->sta_xmitpriv;
-		dequeue_xmitframes_to_sleeping_queue(padapter, psta_bmc, &pstaxmitpriv->vo_q.sta_pending);
+		dequeue_xmitframes_to_sleeping_queue(padapter, psta_bmc, &pstaxmitpriv->vo_q.sta_pending, &tim_flags, &tim_link);
 		rtw_list_delete(&(pstaxmitpriv->vo_q.tx_pending));
-		dequeue_xmitframes_to_sleeping_queue(padapter, psta_bmc, &pstaxmitpriv->vi_q.sta_pending);
+		dequeue_xmitframes_to_sleeping_queue(padapter, psta_bmc, &pstaxmitpriv->vi_q.sta_pending, &tim_flags, &tim_link);
 		rtw_list_delete(&(pstaxmitpriv->vi_q.tx_pending));
-		dequeue_xmitframes_to_sleeping_queue(padapter, psta_bmc, &pstaxmitpriv->be_q.sta_pending);
+		dequeue_xmitframes_to_sleeping_queue(padapter, psta_bmc, &pstaxmitpriv->be_q.sta_pending, &tim_flags, &tim_link);
 		rtw_list_delete(&(pstaxmitpriv->be_q.tx_pending));
-		dequeue_xmitframes_to_sleeping_queue(padapter, psta_bmc, &pstaxmitpriv->bk_q.sta_pending);
+		dequeue_xmitframes_to_sleeping_queue(padapter, psta_bmc, &pstaxmitpriv->bk_q.sta_pending, &tim_flags, &tim_link);
 		rtw_list_delete(&(pstaxmitpriv->bk_q.tx_pending));
 #endif
 	}
 	_rtw_spinunlock_bh(&pxmitpriv->lock);
 
-
+	rtw_ap_flush_tim_update(padapter, tim_link, tim_flags);
 }
 
 void wakeup_sta_to_xmit(_adapter *padapter, struct sta_info *psta)
@@ -8670,7 +8738,7 @@ void wakeup_sta_to_xmit(_adapter *padapter, struct sta_info *psta)
 			if (dur_ms > psta->ps_max_dur_ms)
 				psta->ps_max_dur_ms = dur_ms;
 		}
-		if (dur_ms >= 150 || drained >= 4 ||
+		if (dur_ms >= 200 || drained >= 8 ||
 		    (psta->ps_enter_cnt != psta->ps_last_logged_enter_cnt &&
 		     (!psta->ps_last_log_time ||
 		      rtw_get_passing_time_ms(psta->ps_last_log_time) >= 60000))) {
@@ -8792,6 +8860,7 @@ _exit:
 void xmit_delivery_enabled_frames(_adapter *padapter, struct sta_info *psta)
 {
 	u8 wmmps_ac = 0;
+	u8 update_tim = 0;
 	_list	*xmitframe_plist, *xmitframe_phead;
 	struct xmit_frame *pxmitframe = NULL;
 	struct sta_priv *pstapriv = &padapter->stapriv;
@@ -8857,12 +8926,8 @@ void xmit_delivery_enabled_frames(_adapter *padapter, struct sta_info *psta)
 #endif /* CONFIG_TDLS */
 			rtw_tim_map_clear(padapter, pstapriv->tim_bitmap, psta->phl_sta->aid);
 
-			/* RTW_INFO("wakeup to xmit, qlen==0\n"); */
-			/* RTW_INFO_DUMP("update_BCNTIM, tim=", pstapriv->tim_bitmap, pstapriv->aid_bmp_len); */
-			/* upate BCN for TIM IE */
-			/* update_BCNTIM(padapter); */
-			rtw_update_beacon(padapter, psta->padapter_link, _TIM_IE_, NULL, _TRUE, 0);
-			/* update_mask = BIT(0); */
+			/* upate BCN for TIM IE after releasing pxmitpriv->lock */
+			update_tim = 1;
 		}
 
 	}
@@ -8872,6 +8937,9 @@ exit:
 #endif
 	/* _rtw_spinunlock_bh(&psta->sleep_q.lock);	 */
 	_rtw_spinunlock_bh(&pxmitpriv->lock);
+
+	if (update_tim)
+		rtw_update_beacon(padapter, psta->padapter_link, _TIM_IE_, NULL, _TRUE, 0);
 
 	return;
 }

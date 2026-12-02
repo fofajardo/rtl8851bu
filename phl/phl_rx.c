@@ -606,7 +606,7 @@ out:
 	          r->head_seq_num, r->tid);
 }
 
-#define HT_RX_REORDER_BUF_TIMEOUT_MS 500
+#define HT_RX_REORDER_BUF_TIMEOUT_MS 100
 
 /*
  * If the MPDU at head_seq_num is ready,
@@ -639,6 +639,7 @@ static void phl_reorder_release(struct phl_info_t *phl_info,
 	/* ref ieee80211_sta_reorder_release() and wil_reorder_release() */
 
 	int index, j;
+	int timeout_skip = 0;
 
 	/* release the buffer until next missing frame */
 	index = reorder_index(r, r->head_seq_num);
@@ -661,6 +662,7 @@ static void phl_reorder_release(struct phl_info_t *phl_info,
 
 			PHL_TRACE(COMP_PHL_RECV, _PHL_INFO_, "release an RX reorder frame due to timeout on earlier frames\n");
 
+			timeout_skip += skipped;
 			phl_release_reorder_frame(phl_info, r, j, frames);
 
 			/*
@@ -682,10 +684,47 @@ static void phl_reorder_release(struct phl_info_t *phl_info,
 
 set_release_timer:
 
-		if (!r->removed)
+		if (!r->removed) {
+			u32 min_rem = HT_RX_REORDER_BUF_TIMEOUT_MS;
+			u32 now = _os_get_cur_time_ms();
+			u8 k;
+
+			for (k = 0; k < ARRAY_SIZE(r->sta->tid_rx); k++) {
+				struct phl_tid_ampdu_rx *tr = r->sta->tid_rx[k];
+				u16 t_n;
+				int t_idx, t_j;
+
+				if (!tr || !tr->stored_mpdu_num || tr->removed)
+					continue;
+				t_idx = reorder_index(tr, tr->head_seq_num);
+				for (t_n = 0; t_n < tr->buf_size; t_n++) {
+					t_j = (t_idx + t_n) % tr->buf_size;
+					if (tr->reorder_buf[t_j]) {
+						s32 rem = (s32)(tr->reorder_time[t_j] +
+								HT_RX_REORDER_BUF_TIMEOUT_MS - now);
+						if (rem < 1)
+							rem = 1;
+						if ((u32)rem < min_rem)
+							min_rem = (u32)rem;
+						break;
+					}
+				}
+			}
 			_os_set_timer(r->drv_priv, &r->sta->reorder_timer,
-			              HT_RX_REORDER_BUF_TIMEOUT_MS);
+			              min_rem);
+		}
 	}
+
+#ifdef PHL_PLATFORM_LINUX
+	if (timeout_skip > 0) {
+		static u32 reorder_to_cnt = 0;
+
+		reorder_to_cnt++;
+		printk_ratelimited(KERN_WARNING "rtl8851bu: rx reorder to tid=%u skip=%d head=0x%03x stored=%u cnt=%u\n",
+				   (u32)r->tid, timeout_skip, (u32)r->head_seq_num,
+				   (u32)r->stored_mpdu_num, reorder_to_cnt);
+	}
+#endif
 }
 
 void phl_sta_rx_reorder_timer_expired(void *t)
