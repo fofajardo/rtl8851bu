@@ -75,7 +75,7 @@ void init_hal_spec_8851bu(struct rtw_phl_com_t *phl_com,
 	init_hal_spec_8851b(phl_com, hal);
 	phl_com->dev_cap.hw_sup_flags |= HW_SUP_USB_MULTI_FUN;
 	bus_hw_cap->tx_buf_size = 20480;
-	bus_hw_cap->tx_buf_num = 4;
+	bus_hw_cap->tx_buf_num = 8;
 	bus_hw_cap->tx_mgnt_buf_size = 1536;
 	bus_hw_cap->tx_mgnt_buf_num = 32;
 	bus_hw_cap->tx_h2c_buf_num = MAX_H2C_PKT_NUM;

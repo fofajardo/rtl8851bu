@@ -1653,6 +1653,7 @@ sint rtw_proccess_pspoll(_adapter *adapter, union recv_frame *precv_frame, struc
 		_list	*xmitframe_plist, *xmitframe_phead;
 		struct xmit_frame *pxmitframe = NULL;
 		struct xmit_priv *pxmitpriv = &adapter->xmitpriv;
+		u8 update_tim = 0;
 		/* _rtw_spinlock_bh(&psta->sleep_q.lock); */
 		_rtw_spinlock_bh(&pxmitpriv->lock);
 
@@ -1689,13 +1690,14 @@ sint rtw_proccess_pspoll(_adapter *adapter, union recv_frame *precv_frame, struc
 				/* RTW_INFO("after handling ps-poll\n"); */
 				/* RTW_INFO_DUMP("after handling, tim=", pstapriv->tim_bitmap, pstapriv->aid_bmp_len); */
 
-				/* upate BCN for TIM IE */
-				/* update_BCNTIM(padapter);		 */
-				rtw_update_beacon(adapter, psta->padapter_link,
-						_TIM_IE_, NULL, _TRUE, 0);
+				/* upate BCN for TIM IE after releasing pxmitpriv->lock */
+				update_tim = 1;
 			}
 			/* _rtw_spinunlock_bh(&psta->sleep_q.lock); */
 			_rtw_spinunlock_bh(&pxmitpriv->lock);
+			if (update_tim)
+				rtw_update_beacon(adapter, psta->padapter_link,
+						_TIM_IE_, NULL, _TRUE, 0);
 		} else {
 			/* _rtw_spinunlock_bh(&psta->sleep_q.lock); */
 			_rtw_spinunlock_bh(&pxmitpriv->lock);

@@ -1010,6 +1010,7 @@ static void rtw_dev_remove(struct usb_interface *pusb_intf)
 	rtw_unregister_early_suspend(pwrctl);
 #endif
 	dev_set_drv_stopped(adapter_to_dvobj(padapter));	/*for stop thread*/
+	rtw_usb_tx_recover_stop(dvobj);
 #if 0 /*#ifdef CONFIG_CORE_CMD_THREAD*/
 	rtw_stop_cmd_thread(padapter);
 #endif
